@@ -2,11 +2,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import webbrowser
 
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 import numpy as np
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -221,7 +223,7 @@ class PredictiveMaintenanceModel:
         axis.set_xlabel("Feature importance")
         axis.set_title("Random Forest Sensor Feature Importances")
         figure.tight_layout()
-        plt.show()
+        figure.savefig("feature_importance.png", dpi=150)
         plt.close(figure)
 
     def create_assessment_chart(
@@ -586,20 +588,49 @@ def print_model_comparison(
 ) -> None:
     """Compare classifiers using the same preprocessing and held-out test data."""
     classifiers = [
-        ("LogisticRegression", LogisticRegression(max_iter=1000, random_state=42)),
+        (
+            "RandomForestClassifier",
+            RandomForestClassifier(
+                n_estimators=200,
+                class_weight="balanced",
+                random_state=42,
+            ),
+        ),
+        (
+            "LogisticRegression",
+            LogisticRegression(
+                max_iter=1000,
+                class_weight="balanced",
+                random_state=42,
+            ),
+        ),
         ("GradientBoostingClassifier", GradientBoostingClassifier(random_state=42)),
-        ("SVC", SVC(probability=True, random_state=42)),
+        (
+            "SVC",
+            CalibratedClassifierCV(
+                estimator=SVC(class_weight="balanced"),
+                ensemble=False,
+            ),
+        ),
     ]
     print("\nModel comparison (held-out test set):")
-    print(f"{'Model':<30} {'F1':>10} {'ROC-AUC':>10}")
+    print(
+        f"{'Model':<30} {'CV F1 (mean +/- SD)':>23} "
+        f"{'Test F1':>10} {'ROC-AUC':>10}"
+    )
     for name, classifier in classifiers:
         pipeline = build_pipeline(classifier)
+        cv_scores = cross_val_score(
+            pipeline, X_train, y_train, cv=5, scoring="f1"
+        )
         pipeline.fit(X_train, y_train)
         predictions = pipeline.predict(X_test)
         failure_index = np.flatnonzero(pipeline.classes_ == 1)[0]
         failure_probabilities = pipeline.predict_proba(X_test)[:, failure_index]
+        cv_summary = f"{cv_scores.mean():.3f} +/- {cv_scores.std():.3f}"
         print(
-            f"{name:<30} {f1_score(y_test, predictions):>10.3f} "
+            f"{name:<30} {cv_summary:>23} "
+            f"{f1_score(y_test, predictions):>10.3f} "
             f"{roc_auc_score(y_test, failure_probabilities):>10.3f}"
         )
 
@@ -628,6 +659,7 @@ def interactive_menu(
         print("6. All metrics and failure chart")
         print("7. Enter new sensor readings")
         print("8. View audit history")
+        print("9. View feature importance chart")
         print("0. Exit")
 
         choice = input("Selection: ").strip()
@@ -782,6 +814,12 @@ def interactive_menu(
             )
         elif choice == "8":
             print_audit_history()
+        elif choice == "9":
+            chart_path = Path("feature_importance.png").resolve()
+            if chart_path.exists():
+                webbrowser.open(chart_path.as_uri())
+            else:
+                print(f"Feature importance chart not found: {chart_path}")
         else:
             print("Choose one of the listed menu options.")
 
@@ -803,27 +841,22 @@ def main() -> None:
     model = PredictiveMaintenanceModel()
     model.fit(X_train, y_train)
     accuracy, predictions, confusion = model.evaluate(X_test, y_test)
-    cv_scores = cross_val_score(
-        model.model, X_train, y_train, cv=5, scoring="f1"
-    )
 
     print("Predictive Maintenance Model (synthetic demonstration data)")
     print("=" * 58)
     print(f"Test accuracy on synthetic data: {accuracy:.2%}")
-    print(
-        f"5-fold training F1: {cv_scores.mean():.3f} "
-        f"+/- {cv_scores.std():.3f} (standard deviation)"
-    )
     print_model_comparison(X_train, X_test, y_train, y_test)
     print("Confusion Matrix:")
     print(confusion)
-    print("\nClassification Report:")
+    print("\nClassification report (%):")
     print(classification_report(
         y_test, predictions, target_names=["Normal", "Failure Imminent"]
     ))
     print("Sensor range limits are configurable demo limits in SensorDataCleaner.")
     print("Connect real sensor data and set limits for the actual hardware before use.")
     model.show_feature_importances()
+    print("Feature importance chart saved as feature_importance.png")
+    print("Scores reflect clean synthetic data and may not generalize to real sensors.")
 
     current_reading = np.array([4.8, 118.0, 30.0, 620.0])
     previous_reading = np.array([2.8, 95.0, 22.0, 600.0])
