@@ -848,7 +848,7 @@ def main() -> None:
     print_model_comparison(X_train, X_test, y_train, y_test)
     print("Confusion Matrix:")
     print(confusion)
-    print("\nClassification report (%):")
+    print("\nClassification report:")
     print(classification_report(
         y_test, predictions, target_names=["Normal", "Failure Imminent"]
     ))
