@@ -7,12 +7,20 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 import numpy as np
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
-from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix,
+    f1_score,
+    roc_auc_score,
+)
+from sklearn.model_selection import cross_val_score, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 
 
 AUDIT_LOG_PATH = Path(__file__).with_name("maintenance_history.jsonl")
@@ -106,6 +114,16 @@ class SensorDataCleaner:
         }
 
 
+def build_pipeline(classifier) -> Pipeline:
+    return Pipeline(
+        steps=[
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+            ("classifier", classifier),
+        ]
+    )
+
+
 class PredictiveMaintenanceModel:
     """Train a classifier to predict machine failure risk."""
 
@@ -113,16 +131,12 @@ class PredictiveMaintenanceModel:
     HEALTH_WEIGHTS = np.array([1.5, 1.5, 1.25, 0.75])
 
     def __init__(self):
-        self.model = Pipeline(
-            steps=[
-                ("imputer", SimpleImputer(strategy="median")),
-                ("scaler", StandardScaler()),
-                ("classifier", RandomForestClassifier(
-                    n_estimators=200,
-                    random_state=42,
-                    class_weight="balanced"
-                )),
-            ]
+        self.model = build_pipeline(
+            RandomForestClassifier(
+                n_estimators=200,
+                random_state=42,
+                class_weight="balanced",
+            )
         )
         self.normal_mean: np.ndarray | None = None
         self.normal_std: np.ndarray | None = None
@@ -197,6 +211,18 @@ class PredictiveMaintenanceModel:
         accuracy = accuracy_score(labels, predictions)
         cm = confusion_matrix(labels, predictions)
         return accuracy, predictions, cm
+
+    def show_feature_importances(self) -> None:
+        classifier = self.model.named_steps["classifier"]
+        importances = classifier.feature_importances_
+        order = np.argsort(importances)
+        figure, axis = plt.subplots(figsize=(8, 4))
+        axis.barh(np.array(self.FEATURE_NAMES)[order], importances[order], color="steelblue")
+        axis.set_xlabel("Feature importance")
+        axis.set_title("Random Forest Sensor Feature Importances")
+        figure.tight_layout()
+        plt.show()
+        plt.close(figure)
 
     def create_assessment_chart(
         self,
@@ -552,6 +578,32 @@ def print_reading_ranges(
         print("* indicates a reading outside its expected healthy range or physical limits.")
 
 
+def print_model_comparison(
+    X_train: np.ndarray,
+    X_test: np.ndarray,
+    y_train: np.ndarray,
+    y_test: np.ndarray,
+) -> None:
+    """Compare classifiers using the same preprocessing and held-out test data."""
+    classifiers = [
+        ("LogisticRegression", LogisticRegression(max_iter=1000, random_state=42)),
+        ("GradientBoostingClassifier", GradientBoostingClassifier(random_state=42)),
+        ("SVC", SVC(probability=True, random_state=42)),
+    ]
+    print("\nModel comparison (held-out test set):")
+    print(f"{'Model':<30} {'F1':>10} {'ROC-AUC':>10}")
+    for name, classifier in classifiers:
+        pipeline = build_pipeline(classifier)
+        pipeline.fit(X_train, y_train)
+        predictions = pipeline.predict(X_test)
+        failure_index = np.flatnonzero(pipeline.classes_ == 1)[0]
+        failure_probabilities = pipeline.predict_proba(X_test)[:, failure_index]
+        print(
+            f"{name:<30} {f1_score(y_test, predictions):>10.3f} "
+            f"{roc_auc_score(y_test, failure_probabilities):>10.3f}"
+        )
+
+
 def interactive_menu(
     model: PredictiveMaintenanceModel,
     cleaner: SensorDataCleaner,
@@ -751,10 +803,18 @@ def main() -> None:
     model = PredictiveMaintenanceModel()
     model.fit(X_train, y_train)
     accuracy, predictions, confusion = model.evaluate(X_test, y_test)
+    cv_scores = cross_val_score(
+        model.model, X_train, y_train, cv=5, scoring="f1"
+    )
 
     print("Predictive Maintenance Model (synthetic demonstration data)")
     print("=" * 58)
     print(f"Test accuracy on synthetic data: {accuracy:.2%}")
+    print(
+        f"5-fold training F1: {cv_scores.mean():.3f} "
+        f"+/- {cv_scores.std():.3f} (standard deviation)"
+    )
+    print_model_comparison(X_train, X_test, y_train, y_test)
     print("Confusion Matrix:")
     print(confusion)
     print("\nClassification Report:")
@@ -763,6 +823,7 @@ def main() -> None:
     ))
     print("Sensor range limits are configurable demo limits in SensorDataCleaner.")
     print("Connect real sensor data and set limits for the actual hardware before use.")
+    model.show_feature_importances()
 
     current_reading = np.array([4.8, 118.0, 30.0, 620.0])
     previous_reading = np.array([2.8, 95.0, 22.0, 600.0])
